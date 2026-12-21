@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+
+# Tests for the installed commands, bash-profile-start and bash-profile-stop.
+
+# shellcheck disable=SC1091
+. bpm
+bpm::include unittest
+unittest::run
+
+# Plain assignments: `declare` here would make locals (see unittest README).
+unittest::setup() {
+    testDir=$(mktemp -d "${TMPDIR:-/tmp}/profile-test.XXXXXXXXXX") || return 1
+
+    # Copy the commands to a folder with spaces to check the quoting of
+    # the path used to find libprofile.
+    commandDir="$testDir/commands with spaces"
+    mkdir "$commandDir" || return 1
+    cp ../libprofile ../bash-profile-start ../bash-profile-stop "$commandDir/"
+
+    # A script that uses the commands as the README shows.
+    cat > "$testDir/script" <<'SCRIPT'
+#!/usr/bin/env bash
+commandDir=$1
+shift
+. "$commandDir/bash-profile-start" "$@"
+: command-marker
+. "$commandDir/bash-profile-stop"
+echo "flags=$-"
+SCRIPT
+}
+
+unittest::teardown() {
+    rm -rf "$testDir"
+}
+
+# See waitForProfile in profile.test.
+waitForProfile() {
+    local i
+
+    for ((i = 0; i < 100; i++)); do
+        if [[ -s "$1" && "$(tail -n 1 "$1")" == *"+ set +x" ]]; then
+            return 0
+        fi
+
+        sleep 0.1
+    done
+
+    echo "Profile was not finished: $1" >&2
+
+    return 1
+}
+
+unittest::case::start-must-be-sourced() {
+    local result
+
+    result=0
+    bash "$commandDir/bash-profile-start" > "$testDir/out" 2> "$testDir/err" || result=$?
+    [[ "$result" == 1 ]] || return 1
+    [[ ! -s "$testDir/out" ]] || return 1
+    [[ "$(cat "$testDir/err")" == "This file must be sourced for profiling to work." ]]
+}
+
+unittest::case::stop-must-be-sourced() {
+    local result
+
+    result=0
+    bash "$commandDir/bash-profile-stop" > "$testDir/out" 2> "$testDir/err" || result=$?
+    [[ "$result" == 1 ]] || return 1
+    [[ ! -s "$testDir/out" ]] || return 1
+    [[ "$(cat "$testDir/err")" == "This file must be sourced for profiling to work." ]]
+}
+
+unittest::case::commands-profile-a-script() {
+    local output profile
+
+    profile="$testDir/the profile"
+    output=$(bash "$testDir/script" "$commandDir" "$profile" 2> "$testDir/err") || return 1
+    [[ "$output" == "flags="* && "$output" != *x* ]] || return 1
+    [[ "$(cat "$testDir/err")" == "Starting profile: $profile" ]] || return 1
+    waitForProfile "$profile" || return 1
+    grep -q ' + : command-marker$' "$profile"
+}
+
+unittest::case::start-with-empty-name-makes-random-file() {
+    local message
+
+    TMPDIR=$testDir bash "$testDir/script" "$commandDir" "" > /dev/null 2> "$testDir/err" || return 1
+    message=$(cat "$testDir/err")
+    [[ "$message" == "Starting profile: $testDir/bash-profile."?????????? ]] || return 1
+    waitForProfile "${message#Starting profile: }" || return 1
+    grep -q ' + : command-marker$' "${message#Starting profile: }"
+}

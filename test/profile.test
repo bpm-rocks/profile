@@ -1,0 +1,360 @@
+#!/usr/bin/env bash
+
+# shellcheck disable=SC1091
+. bpm
+bpm::include unittest
+unittest::run
+
+# Plain assignments: `declare` here would make locals (see unittest README).
+unittest::setup() {
+    . ../libprofile
+    testDir=$(mktemp -d "${TMPDIR:-/tmp}/profile-test.XXXXXXXXXX") || return 1
+    timingPattern='^[0-9]+\.[0-9]{9} [0-9]+\.[0-9]{9} '
+
+    # Send the "Starting profile" messages to a file. Tests do not redirect
+    # stderr on the profile::start call itself, because on Bash before 4.1
+    # the library has to redirect stderr with `exec`, and Bash undoes that
+    # when a redirection on the function call ends.
+    exec 2>> "$testDir/stderr"
+}
+
+unittest::teardown() {
+    rm -rf "$testDir"
+}
+
+# True when this Bash can send the trace through BASH_XTRACEFD.
+hasXtraceFd() {
+    [[ "${BASH_VERSINFO[0]}" -gt 4 ]] || [[ "${BASH_VERSINFO[0]}" -eq 4 && "${BASH_VERSINFO[1]}" -ge 1 ]]
+}
+
+# The profiler writes the file when it sees the end of the trace, which is
+# just after profile::stop returns. Wait for the last line, which is always
+# the `set +x` from profile::stop. Times are never checked, only structure.
+#
+# $1 - Profile file.
+waitForProfile() {
+    local i last
+
+    for ((i = 0; i < 100; i++)); do
+        if [[ -s "$1" ]]; then
+            last=$(tail -n 1 "$1")
+
+            if [[ "$last" == *"+ set +x" ]]; then
+                return 0
+            fi
+        fi
+
+        sleep 0.1
+    done
+
+    echo "Profile was not finished: $1"
+    cat "$1"
+
+    return 1
+}
+
+# Lists the open file descriptors from 3 to 20.
+openDescriptors() {
+    local fd list
+
+    list=
+    for ((fd = 3; fd <= 20; fd++)); do
+        if { : >&"$fd"; } 2> /dev/null; then
+            list="$list $fd"
+        fi
+    done
+
+    echo "$list"
+}
+
+unittest::case::start-writes-named-file-with-spaces() {
+    local line profile
+
+    profile="$testDir/my profile.txt"
+    profile::start "$profile" || return 1
+    : marker-one
+    profile::stop
+    waitForProfile "$profile" || return 1
+
+    # Every line has two times and the traced text.
+    while IFS= read -r line; do
+        [[ "$line" =~ $timingPattern ]] || return 1
+    done < "$profile"
+
+    line=$(head -n 1 "$profile")
+    [[ "$line" == *" Initialization and waiting for first command" ]] || return 1
+    grep -q ' + : marker-one$' "$profile"
+}
+
+unittest::case::start-reports-file-on-stderr() {
+    local message
+
+    message=$(profile::start "$testDir/out" 2>&1 > /dev/null; profile::stop)
+    [[ "$message" == "Starting profile: $testDir/out" ]]
+}
+
+# Each subshell level adds another "+".
+unittest::case::start-shows-subshell-depth() {
+    local profile result
+
+    profile="$testDir/out"
+    profile::start "$profile" || return 1
+    result=$(: inside-subshell)
+    profile::stop
+    waitForProfile "$profile" || return 1
+    grep -q ' ++ : inside-subshell$' "$profile" || return 1
+    [[ -z "$result" ]]
+}
+
+unittest::case::start-random-file-is-private-and-unique() {
+    local first second
+
+    export TMPDIR=$testDir
+    first=$(profile::start 2>&1 > /dev/null; profile::stop)
+    second=$(profile::start 2>&1 > /dev/null; profile::stop)
+    first=${first#Starting profile: }
+    second=${second#Starting profile: }
+    [[ "$first" == "$testDir/bash-profile."?????????? ]] || return 1
+    [[ "$second" == "$testDir/bash-profile."?????????? ]] || return 1
+    [[ "$first" != "$second" ]] || return 1
+    [[ -f "$first" && ! -L "$first" ]] || return 1
+    [[ "$(ls -l "$first")" == "-rw-------"* ]]
+}
+
+# BSD and busybox mktemp have no --tmpdir option. The library used to fall
+# back to the predictable name "$TMPDIR/bash-profile-$$" then, which another
+# user could create first as a symlink.
+unittest::case::start-random-file-without-gnu-mktemp() {
+    local message realMktemp
+
+    realMktemp=$(type -P mktemp) || return 1
+    mkdir "$testDir/bin" "$testDir/tmp" || return 1
+    cat > "$testDir/bin/mktemp" <<EOF
+#!/usr/bin/env bash
+for arg; do
+    if [[ "\$arg" == --* ]]; then
+        echo "mktemp: unrecognized option \$arg" >&2
+        exit 1
+    fi
+done
+exec "$realMktemp" "\$@"
+EOF
+    chmod 755 "$testDir/bin/mktemp" || return 1
+    PATH="$testDir/bin:$PATH"
+    export TMPDIR="$testDir/tmp"
+    message=$(profile::start 2>&1 > /dev/null; profile::stop)
+    [[ "$message" == "Starting profile: $testDir/tmp/bash-profile."?????????? ]]
+}
+
+unittest::case::start-fails-when-temporary-file-cannot-be-made() {
+    local message result
+
+    export TMPDIR="$testDir/does not exist"
+    PS4="custom> "
+    result=0
+    profile::start 2> "$testDir/err" || result=$?
+    message=$(cat "$testDir/err")
+    [[ "$result" == 1 ]] || return 1
+    [[ "$message" == "Unable to make temporary file." ]] || return 1
+    [[ "$-" != *x* ]] || return 1
+    [[ "$PS4" == "custom> " ]]
+}
+
+unittest::case::start-fails-without-python() {
+    local message result
+
+    mkdir "$testDir/bin" || return 1
+    PATH="$testDir/bin"
+    result=0
+    profile::start "$testDir/out" 2> "$testDir/err" || result=$?
+    PATH=/usr/bin:/bin
+    message=$(cat "$testDir/err")
+    [[ "$result" == 1 ]] || return 1
+    [[ "$message" == "Unable to find python3 or python"* ]] || return 1
+    [[ "$-" != *x* ]] || return 1
+    [[ ! -e "$testDir/out" ]]
+}
+
+# Trace lines are bytes, not text in the current locale.
+unittest::case::start-handles-non-ascii-trace() {
+    local profile
+
+    profile="$testDir/out"
+    export PYTHONIOENCODING=ascii
+    profile::start "$profile" || return 1
+    : café-marker
+    profile::stop
+    waitForProfile "$profile" || return 1
+    grep -q 'caf.*-marker' "$profile"
+}
+
+unittest::case::stop-restores-ps4-not-exported() {
+    export -n PS4
+    PS4="custom> "
+    profile::start "$testDir/out" || return 1
+    profile::stop
+    [[ "$PS4" == "custom> " ]] || return 1
+    [[ "$(declare -p PS4)" == "declare -- "* ]]
+}
+
+unittest::case::stop-restores-ps4-exported() {
+    export PS4="exported> "
+    profile::start "$testDir/out" || return 1
+    profile::stop
+    [[ "$PS4" == "exported> " ]] || return 1
+    [[ "$(declare -p PS4)" == "declare -x "* ]]
+}
+
+unittest::case::stop-restores-ps4-unset() {
+    unset PS4
+    profile::start "$testDir/out" || return 1
+    profile::stop
+    [[ -z "${PS4+set}" ]]
+}
+
+unittest::case::stop-turns-off-tracing() {
+    set +x
+    profile::start "$testDir/out" || return 1
+    [[ "$-" == *x* ]] || return 1
+    profile::stop
+    [[ "$-" != *x* ]]
+}
+
+unittest::case::stop-keeps-tracing-that-was-on() {
+    local flags
+
+    flags=$(
+        exec 2> /dev/null
+        set -x
+        profile::start "$testDir/out"
+        profile::stop
+        echo "$-"
+    )
+    [[ "$flags" == *x* ]]
+}
+
+unittest::case::stop-restores-stderr() {
+    local profile
+
+    profile="$testDir/out"
+    {
+        profile::start "$profile"
+        : traced
+        profile::stop
+        echo "after stop" >&2
+    } 2> "$testDir/err"
+    waitForProfile "$profile" || return 1
+    grep -q '^after stop$' "$testDir/err" || return 1
+    ! grep -q 'after stop' "$profile"
+}
+
+# With BASH_XTRACEFD, the script's own stderr is not swallowed by the profile.
+unittest::case::stderr-is-not-captured-with-xtracefd() {
+    local profile
+
+    if ! hasXtraceFd; then
+        return 0
+    fi
+
+    profile="$testDir/out"
+    {
+        profile::start "$profile"
+        echo "an error message" >&2
+        profile::stop
+    } 2> "$testDir/err"
+    waitForProfile "$profile" || return 1
+    grep -q '^an error message$' "$testDir/err" || return 1
+    ! grep -q ' an error message$' "$profile"
+}
+
+unittest::case::stop-unsets-bash-xtracefd() {
+    if ! hasXtraceFd; then
+        return 0
+    fi
+
+    unset BASH_XTRACEFD
+    profile::start "$testDir/out" || return 1
+    [[ -n "${BASH_XTRACEFD-}" ]] || return 1
+    profile::stop
+    [[ -z "${BASH_XTRACEFD+set}" ]]
+}
+
+unittest::case::stop-restores-callers-bash-xtracefd() {
+    local fd profile
+
+    if ! hasXtraceFd; then
+        return 0
+    fi
+
+    profile="$testDir/out"
+    exec {fd}> "$testDir/trace"
+    BASH_XTRACEFD=$fd
+    profile::start "$profile" || return 1
+    : only-in-profile
+    profile::stop
+    [[ "$BASH_XTRACEFD" == "$fd" ]] || return 1
+    set -x
+    : only-in-trace
+    set +x
+    waitForProfile "$profile" || return 1
+    grep -q 'only-in-trace' "$testDir/trace" || return 1
+    ! grep -q 'only-in-profile' "$testDir/trace" || return 1
+    grep -q ' + : only-in-profile$' "$profile"
+}
+
+unittest::case::stop-closes-descriptors() {
+    local after before
+
+    before=$(openDescriptors)
+    profile::start "$testDir/out" || return 1
+    profile::stop
+    after=$(openDescriptors)
+    [[ "$before" == "$after" ]]
+}
+
+# The library used to save stderr in fd 3 and close it on stop.
+unittest::case::callers-fd-3-is-left-alone() {
+    exec 3> "$testDir/three"
+    profile::start "$testDir/out" || return 1
+    profile::stop
+    echo "still open" >&3 || return 1
+    exec 3>&-
+    grep -q '^still open$' "$testDir/three"
+}
+
+unittest::case::traps-are-unchanged() {
+    local after before
+
+    trap 'echo int' INT
+    before=$(trap -p)
+    profile::start "$testDir/out" || return 1
+    profile::stop
+    after=$(trap -p)
+    [[ "$before" == "$after" ]]
+}
+
+unittest::case::stop-without-start-does-nothing() {
+    local before
+
+    before=$(openDescriptors)
+    profile::stop || return 1
+    echo "stderr works" >&2 || return 1
+    grep -q '^stderr works$' "$testDir/stderr" || return 1
+    [[ "$(openDescriptors)" == "$before" ]]
+}
+
+unittest::case::start-twice-restarts() {
+    PS4="custom> "
+    profile::start "$testDir/first" || return 1
+    : in-first
+    profile::start "$testDir/second" || return 1
+    : in-second
+    profile::stop
+    waitForProfile "$testDir/first" || return 1
+    waitForProfile "$testDir/second" || return 1
+    grep -q ' + : in-first$' "$testDir/first" || return 1
+    ! grep -q 'in-second' "$testDir/first" || return 1
+    grep -q ' + : in-second$' "$testDir/second" || return 1
+    [[ "$PS4" == "custom> " ]] || return 1
+    [[ "$-" != *x* ]]
+}

@@ -1,0 +1,53 @@
+name: Test
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install bpm
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          curl -fsSL -o "$RUNNER_TEMP/bin/bpm" https://raw.githubusercontent.com/bpm-rocks/bpm/master/bpm
+          chmod 755 "$RUNNER_TEMP/bin/bpm"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      # Install the dependencies straight from their GitHub tarballs,
+      # dependencies first, so the build does not rely on the registry.
+      # These are what unittest needs; profile has no runtime dependencies.
+      - name: Install dependencies
+        run: |
+          for package in is assign strict time unittest; do
+            bpm install "$package" "https://github.com/bpm-rocks/$package/archive/master.tar.gz"
+          done
+
+      - name: Run tests
+        run: bpm run test
+
+      # Bash before 4.1 has no BASH_XTRACEFD, so the library sends the trace
+      # through stderr instead. Run the same tests on Bash 3.2 to cover that.
+      # The folders are mounted at the same paths because bpm writes
+      # absolute paths into its generated command wrappers.
+      - name: Run tests on Bash 3.2
+        run: |
+          docker run --rm \
+            -v "$PWD:$PWD" -w "$PWD" \
+            -v "$RUNNER_TEMP/bin:/opt/bpm:ro" \
+            -e HOME=/tmp \
+            bash:3.2 \
+            sh -c 'apk add --no-cache python3 > /dev/null && PATH="/opt/bpm:$PATH" bpm run test'
+
+      - name: ShellCheck
+        run: |
+          shellcheck --version
+          shellcheck libprofile bash-profile-start bash-profile-stop test/*.test
