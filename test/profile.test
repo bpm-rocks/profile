@@ -109,7 +109,7 @@ unittest::case::start-shows-subshell-depth() {
 unittest::case::start-random-file-is-private-and-unique() {
     local first second
 
-    TMPDIR=$testDir
+    export TMPDIR=$testDir
     first=$(profile::start 2>&1 > /dev/null; profile::stop)
     second=$(profile::start 2>&1 > /dev/null; profile::stop)
     first=${first#Starting profile: }
@@ -141,7 +141,7 @@ exec "$realMktemp" "\$@"
 EOF
     chmod 755 "$testDir/bin/mktemp" || return 1
     PATH="$testDir/bin:$PATH"
-    TMPDIR="$testDir/tmp"
+    export TMPDIR="$testDir/tmp"
     message=$(profile::start 2>&1 > /dev/null; profile::stop)
     [[ "$message" == "Starting profile: $testDir/tmp/bash-profile."?????????? ]]
 }
@@ -149,7 +149,7 @@ EOF
 unittest::case::start-fails-when-temporary-file-cannot-be-made() {
     local message result
 
-    TMPDIR="$testDir/does not exist"
+    export TMPDIR="$testDir/does not exist"
     PS4="custom> "
     result=0
     profile::start 2> "$testDir/err" || result=$?
