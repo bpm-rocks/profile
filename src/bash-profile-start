@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+#
+# Start profiling. Source this file:
+#
+#     . bash-profile-start                 # Profile to a new temporary file
+#     . bash-profile-start -o FILE         # Profile to FILE
+#     . bash-profile-start --output FILE   # Same as -o FILE
+#     . bash-profile-start --output=FILE   # Same as -o FILE
+#
+# The profile file is only ever set with -o or --output. All other
+# arguments are ignored. This matters because a file sourced without
+# arguments sees the arguments of the script that sources it, and those
+# must never be taken as a file to write. When no file is named, a new
+# temporary file is made and its name is written to stderr.
+#
+# Returns 1 without starting when -o or --output has no value.
+
+# This function gets overwritten when sourced
+profile::start() {
+    if [[ "${FUNCNAME[1]-}" != "source" ]]; then
+        echo "This file must be sourced for profiling to work." >&2
+        return 1
+    fi
+}
+
+profile::start || exit 1
+
+# Finds the profile file in the arguments and puts it in profile__startFile.
+# This is a function so `shift` does not change the positional parameters of
+# the calling script, which a sourced file shares when it gets no arguments.
+profile__startArgs() {
+    profile__startFile=
+
+    while [[ "$#" -gt 0 ]]; do
+        case "$1" in
+            -o | --output)
+                if [[ "$#" -lt 2 || -z "$2" ]]; then
+                    echo "bash-profile-start: $1 needs a file name." >&2
+                    return 1
+                fi
+
+                profile__startFile=$2
+                shift
+                ;;
+
+            --output=*)
+                profile__startFile=${1#--output=}
+
+                if [[ -z "$profile__startFile" ]]; then
+                    echo "bash-profile-start: --output needs a file name." >&2
+                    return 1
+                fi
+                ;;
+        esac
+
+        shift
+    done
+}
+
+if ! profile__startArgs "$@"; then
+    unset -f profile__startArgs
+    unset profile__startFile
+    return 1
+fi
+
+unset -f profile__startArgs
+bpm::include profile
+profile::start "$profile__startFile"

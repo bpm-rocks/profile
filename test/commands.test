@@ -11,11 +11,11 @@ unittest::run
 unittest::setup() {
     testDir=$(mktemp -d "${TMPDIR:-/tmp}/profile-test.XXXXXXXXXX") || return 1
 
-    # Copy the commands to a folder with spaces to check the quoting of
-    # the path used to find libprofile.
+    # Copy the commands, without libprofile, to a folder with spaces. They
+    # are bundles with libprofile built in, so they work on their own.
     commandDir="$testDir/commands with spaces"
     mkdir "$commandDir" || return 1
-    cp ../libprofile ../bash-profile-start ../bash-profile-stop "$commandDir/"
+    cp ../bash-profile-start ../bash-profile-stop "$commandDir/"
 
     # Random profile files go here, so tests can check what was made.
     mkdir "$testDir/tmp" || return 1

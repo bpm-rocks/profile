@@ -1,4 +1,12 @@
 #!/usr/bin/env bash
+# Bundled with "bpm bundle". Change the original script and bundle it
+# again instead of editing this file.
+#
+# Bundled packages, in load order:
+#
+#   profile 2.0.1
+#     source: this project
+
 #
 # Start profiling. Source this file:
 #
@@ -64,5 +72,196 @@ if ! profile__startArgs "$@"; then
 fi
 
 unset -f profile__startArgs
-. "${BASH_SOURCE[0]%/*}/libprofile"
+
+# --- bpm bundle: profile 2.0.1, libprofile ---
+#!/usr/bin/env bash
+
+# Start profiling.
+#
+# Turns on command tracing (`set -x`) and sends the trace to a small Python
+# program that timestamps each line and writes the profile file. Python 3 is
+# used when available, otherwise `python` (Python 2).
+#
+# On Bash 4.1 and newer, the trace goes through `BASH_XTRACEFD`, so your
+# script's own stderr is left alone. Older versions of Bash trace to stderr,
+# so stderr is sent to the profile until `profile::stop` is called.
+#
+# Calling this while profiling is already running stops the current profile
+# and starts a new one.
+#
+# $1 - Profile filename to use. Optional. If not specified, generates a random
+#      filename.
+#
+# Returns 0 (true) on success, 1 if it could not generate a random file or
+# could not find Python.
+profile::start() {
+    local flags profileFile python script
+
+    profileFile=${1-}
+
+    if [[ -n "${profile__active-}" ]]; then
+        profile::stop
+    fi
+
+    python=$(type -P python3 || type -P python || :)
+
+    if [[ -z "$python" ]]; then
+        echo "Unable to find python3 or python, which is needed for profiling." >&2
+        return 1
+    fi
+
+    if [[ -z "$profileFile" ]]; then
+        profileFile=$(mktemp "${TMPDIR:-/tmp}/bash-profile.XXXXXXXXXX" 2> /dev/null || :)
+    fi
+
+    if [[ -z "$profileFile" ]]; then
+        echo "Unable to make temporary file." >&2
+        return 1
+    fi
+
+    echo "Profiling to $profileFile" >&2
+
+    # Works with Python 2 and 3. Reads and writes bytes so trace lines that
+    # are not valid in the current locale do not stop the profiler.
+    script='import sys
+from time import time
+inp = getattr(sys.stdin, "buffer", sys.stdin)
+out = getattr(sys.stdout, "buffer", sys.stdout)
+startTime = time()
+lastTime = startTime
+lastLine = b"Initialization and waiting for first command\n"
+while True:
+    nextLine = inp.readline()
+    nextTime = time()
+    out.write(("%.9f %.9f " % (lastTime - startTime, nextTime - lastTime)).encode("ascii") + lastLine)
+    if not nextLine:
+        break
+    lastTime = nextTime
+    lastLine = nextLine
+'
+
+    # Remember the tracing settings so profile::stop can restore them.
+    profile__xtrace=
+    if [[ "$-" == *x* ]]; then
+        profile__xtrace=true
+    fi
+
+    profile__ps4Set=
+    profile__ps4Exported=
+    profile__ps4=
+
+    if [[ -n "${PS4+set}" ]]; then
+        profile__ps4Set=true
+        profile__ps4=$PS4
+
+        flags=$(declare -p PS4)
+        flags=${flags#declare -}
+        flags=${flags%% *}
+
+        if [[ "$flags" == *x* ]]; then
+            profile__ps4Exported=true
+        fi
+    fi
+
+    profile__fd=
+    profile__xtraceFd=
+    profile__xtraceFdCopy=
+
+    # Turn off any colors that the user set up
+    export PS4="+ "
+
+    if [[ "${BASH_VERSINFO[0]}" -gt 4 ]] || [[ "${BASH_VERSINFO[0]}" -eq 4 && "${BASH_VERSINFO[1]}" -ge 1 ]]; then
+        profile__mode=xtracefd
+
+        if [[ -n "${BASH_XTRACEFD-}" ]]; then
+            # Bash may close the old trace file descriptor when
+            # BASH_XTRACEFD changes, so keep a copy to restore it.
+            profile__xtraceFd=$BASH_XTRACEFD
+            exec {profile__xtraceFdCopy}>&"$BASH_XTRACEFD"
+        fi
+
+        exec {profile__fd}> >(
+            "$python" -c "$script" > "$profileFile"
+        )
+        BASH_XTRACEFD=$profile__fd
+    else
+        profile__mode=stderr
+
+        # No {var} redirections before Bash 4.1. Find a free descriptor to
+        # keep a copy of stderr. The number is always a digit from this loop.
+        profile__fd=9
+
+        while [[ "$profile__fd" -gt 3 ]] && { : >&"$profile__fd"; } 2> /dev/null; do
+            profile__fd=$((profile__fd - 1))
+        done
+
+        eval "exec $profile__fd>&2"
+        exec 2> >(
+            "$python" -c "$script" > "$profileFile"
+        )
+    fi
+
+    profile__active=true
+    set -x
+}
+
+
+# Turn off profiling.
+#
+# Restores stderr, `PS4`, `BASH_XTRACEFD` and the `set -x` setting to what
+# they were before `profile::start` was called. Does nothing if profiling is
+# not running.
+#
+# The profile file is finished when the Python program sees the end of the
+# trace, which happens just after this function returns (or later, if
+# background jobs started while profiling still hold the trace open).
+#
+# Returns nothing.
+profile::stop() {
+    set +x
+
+    if [[ -z "${profile__active-}" ]]; then
+        return 0
+    fi
+
+    profile__active=
+
+    if [[ "$profile__mode" == xtracefd ]]; then
+        if [[ -n "$profile__xtraceFd" ]]; then
+            if ! { : >&"$profile__xtraceFd"; } 2> /dev/null; then
+                # The number came from BASH_XTRACEFD, which Bash only
+                # accepts when it is a number.
+                eval "exec $profile__xtraceFd>&$profile__xtraceFdCopy"
+            fi
+
+            BASH_XTRACEFD=$profile__xtraceFd
+            exec {profile__xtraceFdCopy}>&-
+        else
+            unset BASH_XTRACEFD
+        fi
+
+        # Changing BASH_XTRACEFD sometimes closes the descriptor already.
+        if { : >&"$profile__fd"; } 2> /dev/null; then
+            exec {profile__fd}>&-
+        fi
+    else
+        eval "exec 2>&$profile__fd $profile__fd>&-"
+    fi
+
+    if [[ -n "$profile__ps4Set" ]]; then
+        PS4=$profile__ps4
+
+        if [[ -z "$profile__ps4Exported" ]]; then
+            export -n PS4
+        fi
+    else
+        unset PS4
+    fi
+
+    if [[ -n "$profile__xtrace" ]]; then
+        set -x
+    fi
+}
+
+# --- bpm bundle: end of bundled libraries ---
 profile::start "$profile__startFile"

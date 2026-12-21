@@ -43,11 +43,15 @@ jobs:
             bash:3.2 \
             sh -c 'apk add --no-cache python3 > /dev/null && PATH="/opt/bpm:$PATH" bpm run test'
 
-      # bash-profile-start and bash-profile-stop are not built with
-      # `bpm bundle` (so there is no `bpm bundle --check` here): they only
-      # use this package's own library, libprofile, which they source from
-      # their own folder, and bpm bundle only inlines [dependencies].
+      # bash-profile-start and bash-profile-stop are built from src/ with
+      # `bpm bundle`, which builds in this package's own library
+      # (bpm 2.1.0 or newer). They must match the committed files.
+      - name: Check the bundled commands
+        run: |
+          bpm bundle --check -o bash-profile-start src/bash-profile-start
+          bpm bundle --check -o bash-profile-stop src/bash-profile-stop
+
       - name: ShellCheck
         run: |
           shellcheck --version
-          shellcheck libprofile bash-profile-start bash-profile-stop test/*.test
+          shellcheck libprofile bash-profile-start bash-profile-stop src/* test/*.test

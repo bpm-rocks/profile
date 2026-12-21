@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+#
+# Stop profiling. Source this file:
+#
+#     . bash-profile-stop
+#
+# Takes no arguments. Any arguments, including the ones a sourced file gets
+# from the script that sources it, are ignored.
+
+# This function gets overwritten when sourced
+profile::stop() {
+    if [[ "${FUNCNAME[1]-}" != "source" ]]; then
+        echo "This file must be sourced for profiling to work." >&2
+        return 1
+    fi
+}
+
+profile::stop || exit 1
+bpm::include profile
+profile::stop

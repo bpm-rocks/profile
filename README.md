@@ -39,7 +39,7 @@ Run `bpm install`, then use it in your scripts.
 
 The package also installs two commands, `bash-profile-start` and `bash-profile-stop`, into `bpm-modules/.bin` (or `~/.bpm/.bin` with a global `bpm install profile` run outside a project). Put that folder in your `PATH` to source them by name.
 
-Without bpm, copy `libprofile`, `bash-profile-start` and `bash-profile-stop` into one folder and source them from there. With [bpkg](https://github.com/bpkg/bpkg), `bpkg install bpm-rocks/profile` puts them in `deps/profile/`; source the commands from that folder (`. deps/profile/bash-profile-start`), because they look for `libprofile` next to themselves.
+The commands are built with `bpm bundle` and have `libprofile` built in, so each one works on its own. Without bpm, copy `bash-profile-start` and `bash-profile-stop` anywhere and source them from there, or source `libprofile` for the functions. With [bpkg](https://github.com/bpkg/bpkg), `bpkg install bpm-rocks/profile` puts them in `deps/profile/` (`. deps/profile/bash-profile-start`).
 
 
 Requirements
@@ -161,6 +161,7 @@ The functions, the commands and the profiles are the same as in 1.1.0, including
 
 * It needs bpm 2.0.0 or newer (`bpm=>=2.0.0 <3.0.0`). Install bpm 2 and depend on `profile=^2.0.0`.
 * Sourcing `libprofile`, `bash-profile-start` or `bash-profile-stop` directly works as before.
+* Since 2.0.1 the commands have `libprofile` built in (made with `bpm bundle`), so they no longer need `libprofile` next to them. They work the same way.
 
 ### From 1.0.x to 1.1.0
 
