@@ -1,0 +1,97 @@
+#!/usr/bin/env bash
+
+# bpm is found on PATH at runtime, so ShellCheck can not follow it.
+# shellcheck disable=SC1091
+. bpm
+bpm::include unittest
+unittest::run
+
+# Each test gets a new project that installs this working copy as a folder
+# dependency, so the library and the commands are loaded the way users load
+# them. It has no dependencies, so nothing is downloaded.
+unittest::setup() {
+    projectDir=$(mktemp -d) || return 1
+    mkdir "$projectDir/home" "$projectDir/profile" || return 1
+    cp ../bpm.ini ../libprofile ../bash-profile-start ../bash-profile-stop "$projectDir/profile/" || return 1
+    printf '[dependencies]\nprofile=./profile\n' > "$projectDir/bpm.ini" || return 1
+
+    # Profiles with the library, then waits for the profile to be written.
+    # The "Profiling to" message is hidden by the tests, not here: on Bash
+    # before 4.1 profiling redirects stderr with `exec`, which a redirection
+    # on the profile::start call would undo.
+    cat > "$projectDir/script" <<'SCRIPT' || return 1
+#!/usr/bin/env bash
+. bpm
+bpm::include profile
+profile::start "$1"
+echo library-marker > /dev/null
+profile::stop
+for ((i = 0; i < 100; i++)); do
+    if grep -q library-marker "$1" 2> /dev/null; then
+        echo profiled
+        break
+    fi
+    sleep 0.1
+done
+SCRIPT
+
+    # Profiles with the command wrappers that bpm installs into
+    # bpm-modules/.bin. They are named by path so a copy elsewhere on PATH
+    # is never used.
+    cat > "$projectDir/commands" <<'SCRIPT' || return 1
+#!/usr/bin/env bash
+. ./bpm-modules/.bin/bash-profile-start -o "$1"
+echo command-marker > /dev/null
+. ./bpm-modules/.bin/bash-profile-stop
+for ((i = 0; i < 100; i++)); do
+    if grep -q command-marker "$1" 2> /dev/null; then
+        echo profiled
+        break
+    fi
+    sleep 0.1
+done
+SCRIPT
+    (cd "$projectDir" && HOME="$projectDir/home" bpm install > /dev/null 2>&1)
+}
+
+unittest::teardown() {
+    rm -rf "${projectDir:?}"
+}
+
+unittest::case::bpm-include-loads-the-library() {
+    local result
+
+    result=$(cd "$projectDir" && HOME="$projectDir/home" "$BASH" ./script "$projectDir/out" 2> /dev/null)
+    [[ "$result" == "profiled" ]]
+}
+
+unittest::case::bpm-installs-both-commands() {
+    [[ -x "$projectDir/bpm-modules/.bin/bash-profile-start" && -x "$projectDir/bpm-modules/.bin/bash-profile-stop" ]]
+}
+
+unittest::case::installed-commands-profile() {
+    local result
+
+    result=$(cd "$projectDir" && HOME="$projectDir/home" "$BASH" ./commands "$projectDir/out" 2> /dev/null)
+    [[ "$result" == "profiled" ]]
+}
+
+unittest::case::loading-runs-no-commands() {
+    local result
+
+    # Without PATH, any external command would fail and print an error.
+    result=$(PATH="" "$BASH" -c '. ../libprofile' 2>&1) || return 1
+    [[ -z "$result" ]]
+}
+
+unittest::case::loading-does-not-load-bpm() {
+    PATH="" "$BASH" -c '. ../libprofile && declare -F profile::start profile::stop > /dev/null && ! declare -F bpm::include > /dev/null'
+}
+
+unittest::case::bpm-bundle-accepts-the-library() {
+    local result
+
+    (cd "$projectDir" && HOME="$projectDir/home" bpm bundle -o bundled script > /dev/null 2>&1) || return 1
+    result=$(PATH=/bin:/usr/bin:/usr/local/bin "$BASH" "$projectDir/bundled" "$projectDir/out" 2> /dev/null) || return 1
+    [[ "$result" == "profiled" ]]
+}

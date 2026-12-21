@@ -1,37 +1,64 @@
 BPM Library: Profile
 ====================
 
-Analyzes how long each line of your shell script takes. Very useful for finding areas of improvement or testing what technique works the fastest.
+Find out how long each line of your shell script takes. Very useful for finding areas of improvement or testing what technique works the fastest. Uses [bpm](https://github.com/bpm-rocks/bpm) for packaging; it has no bpm dependencies.
+
+    #!/usr/bin/env bash
+    . bash-profile-start -o /tmp/the-profile.txt
+
+    slowFunction
+    fastFunction
+
+    . bash-profile-stop
+
+The profile lists each command with the time it started and how long it took:
+
+    0.000023127 0.967990875 + slowFunction
+    0.968014002 0.000031948 + fastFunction
+
+From a bpm project, use the library functions instead: `profile::start FILE` and `profile::stop`.
 
 
-Installation and Capturing A Profile
-====================================
+Installation
+============
 
-This library is intended to be used both within BPM projects and as a standalone command.
-
-It requires Python to be installed on the system. `python3` is used when it is available, otherwise `python` (Python 2 also works). The Python is used for the profile timestamping to keep the time stamps accurate and to have a single process that handles adding time. Improvements are welcome. No Python is used to analyze the timestamps.
-
-Bash 3.2 and newer are supported. On Bash 4.1 and newer, the trace is sent to the profile through `BASH_XTRACEFD`, so anything your script writes to stderr still shows up as usual. Older versions of Bash trace to stderr, so while profiling there, your script's stderr also ends up in the profile. Bash 4.1 keeps the profiler's pipe open until the outermost command that called `profile::start` finishes, so when you start profiling inside a function, the profile is only complete after that function returns.
-
-
-For a BPM-Based Script
-----------------------
-
-If you are working on a BPM-enabled project, you can add this package to your `bpm.ini`.
+As a library in a bpm project, add a development dependency to your `bpm.ini`.
 
     [devDependencies]
-    profile=*
+    profile=^2.0.0
 
-Run `bpm install` to add the library. Finally, use it in your scripts.
+Run `bpm install`, then use it in your scripts.
 
     #!/usr/bin/env bash
     . bpm
     bpm::include profile
 
-    profile::start
-
-    # Optionally, you can turn off profiling
+    profile::start /tmp/the-profile.txt
+    # Code to profile
     profile::stop
+
+The package also installs two commands, `bash-profile-start` and `bash-profile-stop`, into `bpm-modules/.bin` (or `~/.bpm/.bin` with a global `bpm install profile` run outside a project). Put that folder in your `PATH` to source them by name.
+
+Without bpm, copy `libprofile`, `bash-profile-start` and `bash-profile-stop` into one folder and source them from there. With [bpkg](https://github.com/bpkg/bpkg), `bpkg install bpm-rocks/profile` puts them in `deps/profile/`; source the commands from that folder (`. deps/profile/bash-profile-start`), because they look for `libprofile` next to themselves.
+
+
+Requirements
+============
+
+* Bash 3.2 or newer. On Bash 4.1 and newer, the trace is sent to the profile through `BASH_XTRACEFD`, so anything your script writes to stderr still shows up as usual. Older versions of Bash trace to stderr, so while profiling there, your script's stderr also ends up in the profile. Bash 4.1 keeps the profiler's pipe open until the outermost command that called `profile::start` finishes, so when you start profiling inside a function, the profile is only complete after that function returns.
+* Python: `python3` is used when it is available, otherwise `python` (Python 2 also works). Python timestamps each line in a single process to keep the times accurate. No Python is used to analyze the timestamps. `mktemp` makes the temporary profile file.
+* bpm 2.x (`bpm=>=2.0.0 <3.0.0` in `bpm.ini`) when installed with bpm. bpm 1.x installs profile 1.x.
+* No other libraries. Loading `libprofile` runs no commands.
+
+
+Capturing A Profile
+===================
+
+
+With The Library
+----------------
+
+Call `profile::start` to start profiling and `profile::stop` to stop.
 
 When you start profiling, a new temporary file is created. Its location will be written to `/dev/stderr` (file descriptor 2). You can instead force the filename when you call `profile::start` by placing the desired filename after the function.
 
@@ -40,14 +67,10 @@ When you start profiling, a new temporary file is created. Its location will be 
 `profile::stop` puts `set -x`, `PS4`, `BASH_XTRACEFD` and stderr back the way they were before `profile::start`. The profile file is complete once the timestamping process sees the end of the trace, which is just after `profile::stop` (or when your script exits).
 
 
-As A Standalone Command
------------------------
+With The Commands
+-----------------
 
-Installation requires [BPM] to be installed and with your `$PATH` environment variable set correctly. Install this with BPM by running this command.
-
-    bpm install profile
-
-Next, you can enable profiling during your script by sourcing the command.
+Source the commands to start and stop profiling. They must be sourced; running them as programs prints an error.
 
     #!/usr/bin/env bash
     # This is your script and you simply add the one following line
@@ -69,21 +92,6 @@ This matters because when a file is sourced without arguments, Bash gives it the
     . bash-profile-start ""
 
 `bash-profile-stop` takes no arguments and ignores any it gets.
-
-
-### Upgrading from 1.0.x
-
-Version 1.1.0 changed how `bash-profile-start` gets the profile file name. In 1.0.x the first argument was the file name, which meant a script run as `./myscript input.txt` that sourced `bash-profile-start` without arguments would write its profile over `input.txt`. Now the file is only ever set with `-o`, and a plain file argument is ignored (profiling goes to a new temporary file instead).
-
-Before (1.0.x):
-
-    . bash-profile-start /tmp/the-profile.txt
-
-After (1.1.0 and newer):
-
-    . bash-profile-start -o /tmp/the-profile.txt
-
-The library functions are not affected: `profile::start /tmp/the-profile.txt` still takes the file name as its first argument, because a function only ever gets the arguments it is called with. The message written to stderr when profiling starts changed from `Starting profile: <file>` to `Profiling to <file>` for both the command and the function.
 
 
 Analyzing A Profile
@@ -146,4 +154,30 @@ Returns nothing.
 [//]: # (AUTOGENERATED FROM libprofile - END)
 
 
-[BPM]: https://github.com/bpm-rocks/bpm
+Upgrading from 1.x
+==================
+
+The functions, the commands and the profiles are the same as in 1.1.0, including `-o` for `bash-profile-start`. Version 2.0.0 is packaged for bpm 2:
+
+* It needs bpm 2.0.0 or newer (`bpm=>=2.0.0 <3.0.0`). Install bpm 2 and depend on `profile=^2.0.0`.
+* Sourcing `libprofile`, `bash-profile-start` or `bash-profile-stop` directly works as before.
+
+### From 1.0.x to 1.1.0
+
+Version 1.1.0 changed how `bash-profile-start` gets the profile file name. In 1.0.x the first argument was the file name, which meant a script run as `./myscript input.txt` that sourced `bash-profile-start` without arguments would write its profile over `input.txt`. Now the file is only ever set with `-o`, and a plain file argument is ignored (profiling goes to a new temporary file instead).
+
+Before (1.0.x):
+
+    . bash-profile-start /tmp/the-profile.txt
+
+After (1.1.0 and newer):
+
+    . bash-profile-start -o /tmp/the-profile.txt
+
+The library functions are not affected: `profile::start /tmp/the-profile.txt` still takes the file name as its first argument, because a function only ever gets the arguments it is called with. The message written to stderr when profiling starts changed from `Starting profile: <file>` to `Profiling to <file>` for both the command and the function.
+
+
+License
+=======
+
+This project is placed under an [MIT License](LICENSE.md).

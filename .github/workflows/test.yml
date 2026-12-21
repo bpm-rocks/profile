@@ -22,14 +22,10 @@ jobs:
           chmod 755 "$RUNNER_TEMP/bin/bpm"
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
 
-      # Install the dependencies straight from their GitHub tarballs,
-      # dependencies first, so the build does not rely on the registry.
-      # These are what unittest needs; profile has no runtime dependencies.
       - name: Install dependencies
         run: |
-          for package in is assign strict time unittest; do
-            bpm install "$package" "https://github.com/bpm-rocks/$package/archive/master.tar.gz"
-          done
+          bpm version
+          bpm install
 
       - name: Run tests
         run: bpm run test
@@ -47,6 +43,10 @@ jobs:
             bash:3.2 \
             sh -c 'apk add --no-cache python3 > /dev/null && PATH="/opt/bpm:$PATH" bpm run test'
 
+      # bash-profile-start and bash-profile-stop are not built with
+      # `bpm bundle` (so there is no `bpm bundle --check` here): they only
+      # use this package's own library, libprofile, which they source from
+      # their own folder, and bpm bundle only inlines [dependencies].
       - name: ShellCheck
         run: |
           shellcheck --version
