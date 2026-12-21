@@ -1,4 +1,11 @@
 #!/usr/bin/env bash
+#
+# Stop profiling. Source this file:
+#
+#     . bash-profile-stop
+#
+# Takes no arguments. Any arguments, including the ones a sourced file gets
+# from the script that sources it, are ignored.
 
 # This function gets overwritten when sourced
 profile::stop() {
@@ -10,4 +17,4 @@ profile::stop() {
 
 profile::stop || exit 1
 . "${BASH_SOURCE[0]%/*}/libprofile"
-profile::stop "$@"
+profile::stop

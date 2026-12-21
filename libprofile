@@ -43,7 +43,7 @@ profile::start() {
         return 1
     fi
 
-    echo "Starting profile: $profileFile" >&2
+    echo "Profiling to $profileFile" >&2
 
     # Works with Python 2 and 3. Reads and writes bytes so trace lines that
     # are not valid in the current locale do not stop the profiler.

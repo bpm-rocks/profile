@@ -11,7 +11,7 @@ unittest::setup() {
     testDir=$(mktemp -d "${TMPDIR:-/tmp}/profile-test.XXXXXXXXXX") || return 1
     timingPattern='^[0-9]+\.[0-9]{9} [0-9]+\.[0-9]{9} '
 
-    # Send the "Starting profile" messages to a file. Tests do not redirect
+    # Send the "Profiling to" messages to a file. Tests do not redirect
     # stderr on the profile::start call itself, because on Bash before 4.1
     # the library has to redirect stderr with `exec`, and Bash undoes that
     # when a redirection on the function call ends.
@@ -90,7 +90,7 @@ unittest::case::start-reports-file-on-stderr() {
     local message
 
     message=$(profile::start "$testDir/out" 2>&1 > /dev/null; profile::stop)
-    [[ "$message" == "Starting profile: $testDir/out" ]]
+    [[ "$message" == "Profiling to $testDir/out" ]]
 }
 
 # Each subshell level adds another "+".
@@ -112,8 +112,8 @@ unittest::case::start-random-file-is-private-and-unique() {
     export TMPDIR=$testDir
     first=$(profile::start 2>&1 > /dev/null; profile::stop)
     second=$(profile::start 2>&1 > /dev/null; profile::stop)
-    first=${first#Starting profile: }
-    second=${second#Starting profile: }
+    first=${first#Profiling to }
+    second=${second#Profiling to }
     [[ "$first" == "$testDir/bash-profile."?????????? ]] || return 1
     [[ "$second" == "$testDir/bash-profile."?????????? ]] || return 1
     [[ "$first" != "$second" ]] || return 1
@@ -143,7 +143,7 @@ EOF
     PATH="$testDir/bin:$PATH"
     export TMPDIR="$testDir/tmp"
     message=$(profile::start 2>&1 > /dev/null; profile::stop)
-    [[ "$message" == "Starting profile: $testDir/tmp/bash-profile."?????????? ]]
+    [[ "$message" == "Profiling to $testDir/tmp/bash-profile."?????????? ]]
 }
 
 unittest::case::start-fails-when-temporary-file-cannot-be-made() {
