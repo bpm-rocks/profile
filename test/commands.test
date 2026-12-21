@@ -17,14 +17,43 @@ unittest::setup() {
     mkdir "$commandDir" || return 1
     cp ../libprofile ../bash-profile-start ../bash-profile-stop "$commandDir/"
 
-    # A script that uses the commands as the README shows.
-    cat > "$testDir/script" <<'SCRIPT'
+    # Random profile files go here, so tests can check what was made.
+    mkdir "$testDir/tmp" || return 1
+
+    # Scripts are run in this folder, so relative file names land here.
+    mkdir "$testDir/work" || return 1
+
+    # Passes its arguments (after the command folder) to bash-profile-start.
+    cat > "$testDir/explicit" <<'SCRIPT'
 #!/usr/bin/env bash
 commandDir=$1
 shift
 . "$commandDir/bash-profile-start" "$@"
+echo "start=$?"
 : command-marker
 . "$commandDir/bash-profile-stop"
+echo "flags=$-"
+SCRIPT
+
+    # Sources both commands without arguments, so they see this script's
+    # arguments. Prints the arguments after, to show they did not change.
+    cat > "$testDir/inherited" <<'SCRIPT'
+#!/usr/bin/env bash
+. "$COMMAND_DIR/bash-profile-start"
+echo "start=$?"
+: command-marker
+. "$COMMAND_DIR/bash-profile-stop"
+echo "flags=$-"
+echo "args=$*"
+SCRIPT
+
+    # Passes an empty string, so this script's arguments are not seen.
+    cat > "$testDir/blank" <<'SCRIPT'
+#!/usr/bin/env bash
+. "$COMMAND_DIR/bash-profile-start" ""
+echo "start=$?"
+: command-marker
+. "$COMMAND_DIR/bash-profile-stop"
 echo "flags=$-"
 SCRIPT
 }
@@ -50,6 +79,71 @@ waitForProfile() {
     return 1
 }
 
+# Runs a test script in $testDir/work with TMPDIR set to $testDir/tmp.
+# Writes stdout to $testDir/out and stderr to $testDir/err.
+#
+# $1 - Script name in $testDir.
+# $@ - Arguments for the script.
+runScript() {
+    local script=$1
+
+    shift
+    (
+        cd "$testDir/work" || exit 1
+        COMMAND_DIR=$commandDir TMPDIR=$testDir/tmp bash "$testDir/$script" "$@"
+    ) > "$testDir/out" 2> "$testDir/err"
+}
+
+# Checks the script profiled to a new random file and reported its name.
+checkRandomProfile() {
+    local message
+
+    message=$(cat "$testDir/err")
+    [[ "$message" == "Profiling to $testDir/tmp/bash-profile."?????????? ]] || return 1
+    waitForProfile "${message#Profiling to }" || return 1
+    grep -q ' + : command-marker$' "${message#Profiling to }"
+}
+
+# Checks the script profiled to the named file and reported its name.
+#
+# $1 - Profile file.
+checkNamedProfile() {
+    [[ "$(cat "$testDir/err")" == "Profiling to $1" ]] || return 1
+    waitForProfile "$1" || return 1
+    grep -q ' + : command-marker$' "$1" || return 1
+
+    # No random file was made.
+    [[ -z "$(ls "$testDir/tmp")" ]]
+}
+
+# Checks profiling started and stopped again.
+checkOutput() {
+    [[ "$(head -n 1 "$testDir/out")" == "start=0" ]] || return 1
+    grep -q '^flags=' "$testDir/out" || return 1
+    ! grep -q '^flags=.*x' "$testDir/out"
+}
+
+# Writes known content to files in the work folder.
+makeFiles() {
+    local file
+
+    for file in "$@"; do
+        echo "keep $file" > "$testDir/work/$file"
+    done
+}
+
+# Checks the files from makeFiles were not changed and nothing else was
+# made in the work folder.
+checkFiles() {
+    local file
+
+    for file in "$@"; do
+        [[ "$(cat "$testDir/work/$file")" == "keep $file" ]] || return 1
+    done
+
+    [[ "$(find "$testDir/work" -mindepth 1 | wc -l)" -eq "$#" ]]
+}
+
 unittest::case::start-must-be-sourced() {
     local result
 
@@ -70,23 +164,175 @@ unittest::case::stop-must-be-sourced() {
     [[ "$(cat "$testDir/err")" == "This file must be sourced for profiling to work." ]]
 }
 
-unittest::case::commands-profile-a-script() {
-    local output profile
-
-    profile="$testDir/the profile"
-    output=$(bash "$testDir/script" "$commandDir" "$profile" 2> "$testDir/err") || return 1
-    [[ "$output" == "flags="* && "$output" != *x* ]] || return 1
-    [[ "$(cat "$testDir/err")" == "Starting profile: $profile" ]] || return 1
-    waitForProfile "$profile" || return 1
-    grep -q ' + : command-marker$' "$profile"
+# The problem this release fixes: `./script input.txt` that sources
+# bash-profile-start without arguments used to profile to input.txt.
+unittest::case::inherited-arguments-are-not-files() {
+    makeFiles input.txt -x out.txt
+    runScript inherited input.txt -x out.txt || return 1
+    checkOutput || return 1
+    [[ "$(tail -n 1 "$testDir/out")" == "args=input.txt -x out.txt" ]] || return 1
+    checkRandomProfile || return 1
+    checkFiles input.txt -x out.txt
 }
 
-unittest::case::start-with-empty-name-makes-random-file() {
-    local message
+unittest::case::inherited-arguments-missing-files-are-not-made() {
+    runScript inherited input.txt -x || return 1
+    checkOutput || return 1
+    checkRandomProfile || return 1
+    checkFiles
+}
 
-    TMPDIR=$testDir bash "$testDir/script" "$commandDir" "" > /dev/null 2> "$testDir/err" || return 1
-    message=$(cat "$testDir/err")
-    [[ "$message" == "Starting profile: $testDir/bash-profile."?????????? ]] || return 1
-    waitForProfile "${message#Starting profile: }" || return 1
-    grep -q ' + : command-marker$' "${message#Starting profile: }"
+unittest::case::no-arguments-makes-random-file() {
+    runScript inherited || return 1
+    checkOutput || return 1
+    [[ "$(tail -n 1 "$testDir/out")" == "args=" ]] || return 1
+    checkRandomProfile
+}
+
+# The old way to name the file no longer writes to it.
+unittest::case::old-file-argument-is-ignored() {
+    makeFiles out.txt
+    runScript explicit "$commandDir" out.txt || return 1
+    checkOutput || return 1
+    checkRandomProfile || return 1
+    checkFiles out.txt
+}
+
+unittest::case::empty-argument-makes-random-file() {
+    runScript explicit "$commandDir" "" || return 1
+    checkOutput || return 1
+    checkRandomProfile
+}
+
+unittest::case::o-first() {
+    makeFiles a b
+    runScript explicit "$commandDir" -o "$testDir/the profile" a b || return 1
+    checkOutput || return 1
+    checkNamedProfile "$testDir/the profile" || return 1
+    checkFiles a b
+}
+
+unittest::case::o-middle() {
+    makeFiles a b
+    runScript explicit "$commandDir" a -o "$testDir/the profile" b || return 1
+    checkOutput || return 1
+    checkNamedProfile "$testDir/the profile" || return 1
+    checkFiles a b
+}
+
+unittest::case::o-last() {
+    makeFiles a b
+    runScript explicit "$commandDir" a b -o "$testDir/the profile" || return 1
+    checkOutput || return 1
+    checkNamedProfile "$testDir/the profile" || return 1
+    checkFiles a b
+}
+
+unittest::case::o-relative-file() {
+    runScript explicit "$commandDir" -o profile.txt || return 1
+    checkOutput || return 1
+    [[ "$(cat "$testDir/err")" == "Profiling to profile.txt" ]] || return 1
+    waitForProfile "$testDir/work/profile.txt" || return 1
+    grep -q ' + : command-marker$' "$testDir/work/profile.txt"
+}
+
+unittest::case::o-value-starting-with-dash() {
+    runScript explicit "$commandDir" -o -profile || return 1
+    checkOutput || return 1
+    waitForProfile "$testDir/work/-profile" || return 1
+    grep -q ' + : command-marker$' "$testDir/work/-profile"
+}
+
+unittest::case::o-last-one-wins() {
+    runScript explicit "$commandDir" -o "$testDir/first" -o "$testDir/second" || return 1
+    checkOutput || return 1
+    checkNamedProfile "$testDir/second" || return 1
+    [[ ! -e "$testDir/first" ]]
+}
+
+unittest::case::output-long-option() {
+    makeFiles a
+    runScript explicit "$commandDir" a --output "$testDir/the profile" || return 1
+    checkOutput || return 1
+    checkNamedProfile "$testDir/the profile" || return 1
+    checkFiles a
+}
+
+unittest::case::output-long-option-with-equals() {
+    makeFiles a
+    runScript explicit "$commandDir" --output="$testDir/the profile" a || return 1
+    checkOutput || return 1
+    checkNamedProfile "$testDir/the profile" || return 1
+    checkFiles a
+}
+
+# Checks bash-profile-start failed without starting.
+#
+# $1 - Expected error message.
+checkStartFailed() {
+    [[ "$(head -n 1 "$testDir/out")" == "start=1" ]] || return 1
+    ! grep -q '^flags=.*x' "$testDir/out" || return 1
+    [[ "$(cat "$testDir/err")" == "$1" ]] || return 1
+    [[ -z "$(ls "$testDir/tmp")" ]]
+}
+
+unittest::case::o-missing-value-fails() {
+    makeFiles a
+    runScript explicit "$commandDir" a -o || return 1
+    checkStartFailed "bash-profile-start: -o needs a file name." || return 1
+    checkFiles a
+}
+
+unittest::case::o-empty-value-fails() {
+    runScript explicit "$commandDir" -o "" a || return 1
+    checkStartFailed "bash-profile-start: -o needs a file name."
+}
+
+unittest::case::output-missing-value-fails() {
+    runScript explicit "$commandDir" --output || return 1
+    checkStartFailed "bash-profile-start: --output needs a file name."
+}
+
+unittest::case::output-equals-empty-value-fails() {
+    runScript explicit "$commandDir" --output= || return 1
+    checkStartFailed "bash-profile-start: --output needs a file name."
+}
+
+# A file sourced without arguments cannot tell its own arguments from the
+# script's, so an inherited -o is used. The script's arguments must still
+# be left as they were.
+unittest::case::inherited-o-keeps-script-arguments() {
+    runScript inherited -o "$testDir/the profile" x || return 1
+    checkOutput || return 1
+    [[ "$(tail -n 1 "$testDir/out")" == "args=-o $testDir/the profile x" ]] || return 1
+    checkNamedProfile "$testDir/the profile"
+}
+
+# The README's advice for scripts that take -o themselves.
+unittest::case::blank-argument-hides-script-arguments() {
+    makeFiles out.txt
+    runScript blank -o out.txt || return 1
+    checkOutput || return 1
+    checkRandomProfile || return 1
+    checkFiles out.txt
+}
+
+unittest::case::stop-ignores-arguments() {
+    makeFiles a
+    COMMAND_DIR=$commandDir bash -c '
+        cd "$1" || exit 1
+        . "$COMMAND_DIR/bash-profile-start" -o "$2"
+        . "$COMMAND_DIR/bash-profile-stop" a -o b --output=c
+        [[ "$-" != *x* ]]
+    ' _ "$testDir/work" "$testDir/the profile" 2> /dev/null || return 1
+    waitForProfile "$testDir/the profile" || return 1
+    checkFiles a
+}
+
+unittest::case::start-leaves-no-helper-function() {
+    COMMAND_DIR=$commandDir TMPDIR=$testDir/tmp bash -c '
+        . "$COMMAND_DIR/bash-profile-start" -o "$1"
+        . "$COMMAND_DIR/bash-profile-stop"
+        ! declare -F profile__startArgs
+    ' _ "$testDir/the profile" 2> /dev/null
 }

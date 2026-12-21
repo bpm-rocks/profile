@@ -17,8 +17,16 @@ else
 
         # Note: you MUST source this file. Typically it will be in your
         # $PATH, so you would instead use this:
-        #     . bash-profile-start
-        . ../bash-profile-start "${2-}"
+        #     . bash-profile-start -o FILE
+        #
+        # Without -o, a new temporary file is used. Arguments other than -o
+        # (including this script's own, which a sourced file sees when it is
+        # given no arguments) are ignored.
+        if [[ -n "${2-}" ]]; then
+            . ../bash-profile-start -o "$2"
+        else
+            . ../bash-profile-start
+        fi
     else
         echo "Profiling with the library"
 

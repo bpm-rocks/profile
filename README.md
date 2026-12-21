@@ -56,13 +56,34 @@ Next, you can enable profiling during your script by sourcing the command.
     # If you want to turn it off, you can source this file.
     . bash-profile-stop
 
-When you start profiling, a new temporary file is created. Its location will be written to `/dev/stderr` (file descriptor 2). You can instead force the filename when you call `bash-profile-start` by placing the desired filename after the command.
+When you start profiling, a new temporary file is created and `Profiling to <file>` is written to `/dev/stderr` (file descriptor 2). You can instead name the profile file with `-o` (or `--output`).
+
+    . bash-profile-start -o /tmp/the-profile.txt
+    . bash-profile-start --output /tmp/the-profile.txt
+    . bash-profile-start --output=/tmp/the-profile.txt
+
+`-o` can appear anywhere in the arguments. If it is given more than once, the last one wins. All other arguments are ignored and are never used as a file name. If `-o` has no file name after it (or an empty one), `bash-profile-start` writes an error to stderr and returns 1 without starting the profiler.
+
+This matters because when a file is sourced without arguments, Bash gives it the arguments of your script. Running `./myscript input.txt` is safe: `input.txt` is ignored and the profile goes to a new temporary file. The one exception is when your script's own arguments contain `-o` or `--output`, since a sourced file cannot tell your script's arguments from its own. If your script takes `-o`, always pass an argument when sourcing so your script's arguments are not seen, such as `-o FILE` or an empty string.
+
+    . bash-profile-start ""
+
+`bash-profile-stop` takes no arguments and ignores any it gets.
+
+
+### Upgrading from 1.0.x
+
+Version 1.1.0 changed how `bash-profile-start` gets the profile file name. In 1.0.x the first argument was the file name, which meant a script run as `./myscript input.txt` that sourced `bash-profile-start` without arguments would write its profile over `input.txt`. Now the file is only ever set with `-o`, and a plain file argument is ignored (profiling goes to a new temporary file instead).
+
+Before (1.0.x):
 
     . bash-profile-start /tmp/the-profile.txt
 
-When a file is sourced without arguments, Bash gives it the arguments of your script. If your script takes arguments, pass an empty string to get a random filename, otherwise your script's first argument is used as the profile filename.
+After (1.1.0 and newer):
 
-    . bash-profile-start ""
+    . bash-profile-start -o /tmp/the-profile.txt
+
+The library functions are not affected: `profile::start /tmp/the-profile.txt` still takes the file name as its first argument, because a function only ever gets the arguments it is called with. The message written to stderr when profiling starts changed from `Starting profile: <file>` to `Profiling to <file>` for both the command and the function.
 
 
 Analyzing A Profile
