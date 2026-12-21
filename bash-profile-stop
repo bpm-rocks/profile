@@ -3,7 +3,7 @@
 # This function gets overwritten when sourced
 profile::stop() {
     if [[ "${FUNCNAME[1]-}" != "source" ]]; then
-        echo "This file must be sourced for profiling to work."
+        echo "This file must be sourced for profiling to work." >&2
         return 1
     fi
 }
